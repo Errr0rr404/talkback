@@ -1127,6 +1127,22 @@ class DaemonSpeakTest(unittest.TestCase):
         ns["speak"]("hello", "s1")
         self.assertEqual(len(made), 1)
 
+    def test_a_stopped_reply_leaves_the_service_idle(self):
+        # idle_watch quits, and mic_watch stops running pactl, only while current["player"] is None.
+        ns, state, made = self.ns()
+
+        class Engine:
+            def generate(self, text, voice, speed):
+                yield [0.0] * 2400
+                ns["stop"]("s1")
+                yield [0.0] * 2400
+
+        ns["engine"] = Engine()
+        ns["speak"]("hello", "s1")
+        self.assertTrue(made[0].killed)
+        self.assertIsNone(state["player"])
+        self.assertIsNone(state["session"])
+
     def test_a_new_say_replaces_the_one_before_it(self):
         ns, state, made = self.ns()
         spoken = []
