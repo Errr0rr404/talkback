@@ -24,7 +24,7 @@ The voice always runs on your machine. Claude Code's `/voice` sends your audio t
 |---|---|
 | `/talkback on` / `off` | Turn spoken replies on or off for this session (`/talkback` alone toggles) |
 | `/talkback status` | Show settings and whether the voice is ready; says what's missing if a download failed |
-| `/talkback full` | Read the last reply again, in full |
+| `/talkback full` | Read the last reply again, in full (answers to `/talkback` commands don't count) |
 | `/talkback length 1500` | Read up to 1500 characters per reply. Also `60s` or `2m` (about that long at the current speed), `full` (`all`, `0`) for whole replies; `length` alone shows the setting |
 | `/talkback voice bf_emma` | Change the [voice](https://huggingface.co/hexgrad/Kokoro-82M/blob/main/VOICES.md) (default `af_heart`) |
 | `/talkback speed 1.3` | Speaking speed, 0.5 to 2 (default 1.1) |

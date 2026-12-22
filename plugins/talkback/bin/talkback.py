@@ -562,6 +562,16 @@ def save_last_reply(session, text):
         pass
 
 
+def keep_last_reply(session):
+    """Called when a /talkback command runs: its own answer must not become "the last reply" for /talkback full."""
+    if not valid_session(session):
+        return
+    if not os.path.exists(session_file(session, ".last")):  # talkback was off: only the transcript has the reply
+        save_last_reply(session, last_reply(find_transcript(session)))
+    os.makedirs(SESSIONS, exist_ok=True)
+    open(session_file(session, ".command"), "w").close()  # Stop takes it; the prompt hook clears a leftover
+
+
 def previous_reply(session):
     if valid_session(session):
         try:
@@ -574,8 +584,19 @@ def previous_reply(session):
     return last_reply(find_transcript(session))
 
 
-def last_reply(transcript_path, tail=4 << 20):
-    """Text of the last assistant message that has any text in it (looks at the transcript's last 4 MB)."""
+def is_prompt(entry):
+    """True for a transcript entry that starts a turn: the user's own message, not a tool result or a system note."""
+    if entry.get("type") != "user" or entry.get("isMeta"):
+        return False
+    content = entry.get("message", {}).get("content", [])
+    return isinstance(content, str) or not any(b.get("type") == "tool_result" for b in content)
+
+
+def last_reply(transcript_path, tail=4 << 20, this_turn=False):
+    """Text of the last assistant message that has any text in it (looks at the transcript's last 4 MB).
+
+    this_turn: "" when the current turn has none, rather than the answer to an earlier message.
+    """
     try:
         with open(transcript_path, "rb") as f:
             f.seek(0, os.SEEK_END)
@@ -588,6 +609,10 @@ def last_reply(transcript_path, tail=4 << 20):
             entry = json.loads(line)
         except ValueError:
             continue
+        if entry.get("isSidechain"):  # a subagent talking to Claude, not Claude to the user
+            continue
+        if this_turn and is_prompt(entry):
+            return ""
         if entry.get("type") != "assistant":
             continue
         content = entry.get("message", {}).get("content", [])
@@ -766,10 +791,17 @@ def hook(event):
         if valid_session(session) and os.path.exists(skip):
             os.unlink(skip)  # the reply to `/talkback full`: let the full read-out keep playing
             return
+        after_command = valid_session(session) and os.path.exists(session_file(session, ".command"))
+        if after_command:
+            remove(session_file(session, ".command"))
         if not is_on(session):
+            if valid_session(session) and not after_command:
+                remove(session_file(session, ".last"))  # out of date now: /talkback full looks in the transcript
             return
-        text = data.get("last_assistant_message") or last_reply(data.get("transcript_path", ""))
-        save_last_reply(session, text)
+        # Claude Code leaves the message out when a turn ends without text: say nothing then.
+        text = data.get("last_assistant_message") or last_reply(data.get("transcript_path", ""), this_turn=True)
+        if not after_command:
+            save_last_reply(session, text)
         limit = load_config().get("max_chars", MAX_CHARS)
         text, cut = speakable_parts(text if isinstance(text, str) else "", limit)
         if text:
@@ -792,6 +824,7 @@ def hook(event):
         # An interrupted turn never reaches Stop, so a .skipnext it left behind would silence the
         # next reply. This hook runs before a slash command writes a fresh marker for this turn.
         if valid_session(session):
+            remove(session_file(session, ".command"))
             remove(session_file(session, ".skipnext"))
         try:
             send({"cmd": "stop", "session": session}, timeout=0.5)  # a new prompt always ends old speech
@@ -970,7 +1003,10 @@ def main():
     # Words saved for /talkback are a user command. They go straight to command() so a
     # file containing hook, _say or _warm cannot reach those internal entry points.
     if argv[:1] == ["--args-file"] and len(argv) > 1:
-        command(argv_from_args_file(argv[1]))
+        args = argv_from_args_file(argv[1])
+        if args[:1] not in (["full"], ["say"]):  # Stop skips the answers to these two altogether
+            keep_last_reply(os.environ.get("CLAUDE_CODE_SESSION_ID", ""))
+        command(args)
         return
     if argv[:1] == ["hook"]:
         hook(argv[1] if len(argv) > 1 else "")

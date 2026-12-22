@@ -379,6 +379,74 @@ class HookTest(TalkbackTest):
         self.run_hook("stop", {"session_id": "test-session", "transcript_path": path})
         self.assertEqual(self.said, [("From file.", "test-session")])
 
+    def write_transcript(self, *entries):
+        """A session transcript of (kind, text) entries where /talkback full looks for it. Returns its path."""
+        shapes = {
+            "user": lambda t: {"type": "user", "message": {"content": t}},
+            "claude": lambda t: {"type": "assistant", "message": {"content": [{"type": "text", "text": t}]}},
+            "subagent": lambda t: {"type": "assistant", "isSidechain": True,
+                                   "message": {"content": [{"type": "text", "text": t}]}},
+            "tool": lambda t: {"type": "assistant", "message": {"content": [{"type": "tool_use", "name": t}]}},
+            "result": lambda t: {"type": "user", "message": {"content": [{"type": "tool_result", "content": t}]}},
+        }
+        os.environ["CLAUDE_CONFIG_DIR"] = self.home.name
+        folder = os.path.join(self.home.name, "projects", "p")
+        os.makedirs(folder, exist_ok=True)
+        path = os.path.join(folder, "test-session.jsonl")
+        with open(path, "w", encoding="utf-8") as f:
+            f.writelines(json.dumps(shapes[kind](text)) + "\n" for kind, text in entries)
+        return path
+
+    def run_slash_command(self, words):
+        """/talkback <words> the way run.sh starts it, then the Stop hook for Claude's answer. Returns the output."""
+        path = os.path.join(self.home.name, "args")
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(words)
+        out = io.StringIO()
+        with mock.patch.object(sys, "argv", ["talkback.py", "--args-file", path]), redirect_stdout(out):
+            self.tb.main()
+        self.run_hook("stop", {"session_id": "test-session", "last_assistant_message": out.getvalue().strip()})
+        return out.getvalue()
+
+    def test_a_turn_without_text_does_not_repeat_the_answer_before_it(self):
+        self.tb.set_session("test-session", "on")
+        path = self.write_transcript(("user", "one"), ("claude", "First answer."), ("user", "two"), ("tool", "x"),
+                                     ("result", "ok"))
+        self.run_hook("stop", {"session_id": "test-session", "transcript_path": path})
+        self.assertEqual(self.said, [])
+        # Text earlier in the same turn still counts, past the tool results after it; a subagent's doesn't.
+        path = self.write_transcript(("user", "two"), ("claude", "Second answer."), ("tool", "x"), ("result", "ok"),
+                                     ("subagent", "Internal."))
+        self.run_hook("stop", {"session_id": "test-session", "transcript_path": path})
+        self.assertEqual(self.said, [("Second answer.", "test-session")])
+
+    def test_full_reads_the_reply_before_a_talkback_command_not_its_answer(self):
+        self.tb.set_session("test-session", "on")
+        self.run_hook("stop", {"session_id": "test-session", "last_assistant_message": "The long answer."})
+        self.run_slash_command("length full")
+        self.said.clear()
+        self.run_slash_command("full")
+        self.assertEqual(self.said, [("The long answer.", "test-session")])
+
+    def test_full_after_turning_talkback_on_reads_the_reply_before_it(self):
+        self.write_transcript(("user", "one"), ("claude", "Said while off."))
+        answer = self.run_slash_command("on")
+        self.write_transcript(("user", "one"), ("claude", "Said while off."), ("user", "/talkback on"),
+                              ("claude", answer))
+        self.said.clear()
+        self.run_slash_command("full")
+        self.assertEqual(self.said, [("Said while off.", "test-session")])
+
+    def test_full_does_not_read_a_reply_saved_before_talkback_was_turned_off(self):
+        self.tb.set_session("test-session", "on")
+        self.run_hook("stop", {"session_id": "test-session", "last_assistant_message": "Old answer."})
+        self.run_slash_command("off")
+        self.run_hook("stop", {"session_id": "test-session", "last_assistant_message": "New answer."})
+        self.write_transcript(("user", "two"), ("claude", "New answer."))
+        self.said.clear()
+        self.run_slash_command("full")
+        self.assertEqual(self.said, [("New answer.", "test-session")])
+
     def test_first_length_cut_in_a_session_shows_a_message_once(self):
         self.tb.set_session("test-session", "on")
         reply = "Sentence number one is here. " * 60
