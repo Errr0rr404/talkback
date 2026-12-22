@@ -3,6 +3,7 @@
 Run: uv run --no-project python -m unittest discover -s tests
 """
 import ast
+import functools
 import importlib
 import io
 import json
@@ -1895,6 +1896,49 @@ class MainTest(TalkbackTest):
             self.tb.main()
         self.assertFalse(os.path.exists(tmp))
         self.assertEqual(sent, [{"cmd": "say", "session": "test-session", "text": "text from file"}])
+
+    def run_say_worker(self, argv, while_starting=lambda: None):
+        """Run `talkback.py _say ...`; while_starting is what happens before the daemon is up. Returns the texts said."""
+        sent = []
+        with mock.patch.object(self.tb, "ensure_uv", return_value="/bin/uv"), \
+             mock.patch.object(self.tb, "ensure_helper", return_value=None), \
+             mock.patch.object(self.tb, "ensure_daemon", lambda: while_starting() or True), \
+             mock.patch.object(self.tb, "send", lambda req, timeout=30: sent.append(req)), \
+             mock.patch.object(sys, "argv", ["talkback.py", *argv]):
+            self.tb.main()
+        return [req["text"] for req in sent if req["cmd"] == "say"]
+
+    def test_a_reply_waiting_for_the_daemon_is_dropped_when_it_is_out_of_date(self):
+        importlib.reload(self.tb)  # the real say_detached
+        workers = []
+        self.tb.spawn_detached = lambda argv, **k: workers.append(argv[2:])
+        self.tb.warm_detached = lambda: None
+        self.tb.set_session("test-session", "on")
+
+        def stop(text, session="test-session"):
+            self.run_hook("stop", {"session_id": session, "last_assistant_message": text})
+
+        outdated = {
+            "a new message": lambda: self.run_hook("prompt", {"session_id": "test-session"}),
+            "/talkback off": lambda: self.run_command("off"),
+        }
+        for name, action in outdated.items():
+            with self.subTest(name):
+                self.tb.set_session("test-session", "on")
+                stop("Old answer.")
+                self.assertEqual(self.run_say_worker(workers.pop(), action), [])
+        with self.subTest("a newer reply"):
+            self.tb.set_session("test-session", "on")
+            stop("Old answer.")
+            old = workers.pop()
+            self.assertEqual(self.run_say_worker(old, lambda: stop("New answer.")), [])
+            self.assertEqual(self.run_say_worker(workers.pop()), ["New answer."])
+        with self.subTest("a message in another session changes nothing"):
+            stop("Kept answer.")
+            other = functools.partial(self.run_hook, "prompt", {"session_id": "other-session"})
+            self.assertEqual(self.run_say_worker(workers.pop(), other), ["Kept answer."])
+        left = [n for n in os.listdir(self.home.name) if n.startswith("say-")]
+        self.assertEqual(left, [])
 
     def test_say_worker_speaks_before_it_builds_the_mic_helper(self):
         tmp = os.path.join(self.home.name, "say.txt")
