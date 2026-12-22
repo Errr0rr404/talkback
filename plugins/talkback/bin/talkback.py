@@ -608,6 +608,23 @@ def speakable(md, limit=MAX_CHARS):
     return speakable_parts(md, limit)[0]
 
 
+# A fence opens a line (also in a list or a quote) and runs to a line with at least as many of the same mark, or to
+# the end of the reply.
+FENCE = re.compile(r"^[ \t>]*(?:(?:[-*+]|\d+\.)[ \t]+)?(?:(`{3,})[^`\n]*|(~{3,})(?!~)[^\n]*)$"
+                   r".*?(?:^[ \t>]*(?:\1|\2)[`~]*[ \t]*$|\Z)", re.MULTILINE | re.DOTALL)
+# Inline code: closed by as many backticks as opened it, in the same paragraph.
+CODE_SPAN = re.compile(r"(?<!`)(`+)(?!`)((?:(?!\n[ \t]*\n).)+?)(?<!`)\1(?!`)", re.DOTALL)
+URL = re.compile(r"https?://\S*[^\s.,;:!?)\]}'\"*_>]")
+
+
+def shorten_path(m):
+    """A path -> its last part. Words joined by slashes (Linux/macOS/Windows) are all kept."""
+    root, folders, name = m.groups()
+    if root or folders.startswith(".") or "." in name.rstrip("."):
+        return name
+    return ", ".join(folders.rstrip("/").split("/") + [name])
+
+
 def speakable_parts(md, limit=MAX_CHARS):
     """(spoken text, cut_for_length). See speakable()."""
     dropped = False
@@ -619,19 +636,28 @@ def speakable_parts(md, limit=MAX_CHARS):
             dropped = True
         return new
 
-    t = drop(md, r"```.*?```", flags=re.DOTALL)                    # backtick fences
-    t = drop(t, r"~~~.*?~~~", flags=re.DOTALL)                     # tilde fences
+    def code_span(m):
+        nonlocal dropped
+        code = m.group(2).strip()
+        if URL.fullmatch(code):
+            return "a link"
+        if len(m.group(1)) < 3 and len(code) <= 40:
+            return code
+        dropped = True
+        return ""
+
+    t = drop(md, FENCE)                                            # code blocks
     t = drop(t, r"^\s*\|.*\|\s*$", flags=re.MULTILINE)                # tables
+    t = CODE_SPAN.sub(code_span, t)                                # inline code: keep it short, drop it long
     t = re.sub(r"!?\[([^\]]*)\]\([^)]*\)", r"\1", t)               # links -> label
-    t = re.sub(r"https?://\S+", "a link", t)
-    t = re.sub(r"`([^`]{1,40})`", r"\1", t)                        # short inline code: keep
-    t = drop(t, r"`[^`]*`", repl="")                               # long inline code: drop
-    t = re.sub(r"~?/?(?:[\w.-]+/){2,}([\w.-]+)", r"\1", t)        # paths -> basename
-    t = re.sub(r"(?:[A-Za-z]:)?\\?(?:[\w.-]+\\){2,}([\w.-]+)", r"\1", t)  # Windows paths too
+    t = URL.sub("a link", t)
+    t = re.sub(r"(?<![\w.-])(~?/?)((?:[\w.-]+/){2,})([\w.-]+)", shorten_path, t)
+    t = re.sub(r"(?<![\w.-])(?:[A-Za-z]:)?\\?(?:[\w.-]+\\){2,}([\w.-]+)", r"\1", t)  # Windows paths too
     t = re.sub(r"^\s*#+\s*", "", t, flags=re.MULTILINE)           # headings
     t = re.sub(r"^\s*(?:[-*+]|\d+\.)\s+(.*?)\s*$",                 # list items -> sentences
                lambda m: m.group(1) + ("" if m.group(1)[-1:] in ".!?:" else "."), t, flags=re.MULTILINE)
-    t = re.sub(r"(?<!\w)([*_]{1,3})([^*_\n]+?)\1(?!\w)", r"\2", t)    # bold/italic, not snake_case
+    for mark in (r"\*", "_"):                                      # bold/italic, not snake_case or 2 * 3
+        t = re.sub(rf"(?<!\w)({mark}{{1,3}})(?=\S)([^{mark}\n]+?)(?<=\S)\1(?!\w)", r"\2", t)
     t = re.sub(r"\s*(?:->|→)\s*", " to ", t)
     paras = [re.sub(r"\s+", " ", p).strip() for p in re.split(r"\n\s*\n", t)]
     out = " ".join(p if p[-1] in ".!?:" else p + "." for p in paras if p)
