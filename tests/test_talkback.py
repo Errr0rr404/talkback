@@ -1597,7 +1597,97 @@ class LauncherTest(unittest.TestCase):
             for h in groups[0]["hooks"]:
                 # Shell form, no "args": Claude Code runs it in Git Bash on Windows, where plain `sh` may not be on PATH.
                 self.assertNotIn("args", h)
-                self.assertRegex(h["command"], r'^sh "\$\{CLAUDE_PLUGIN_ROOT\}/bin/run\.sh" hook [a-z-]+$')
+                self.assertRegex(h["command"], r'^sh "\$\{CLAUDE_PLUGIN_ROOT\}/bin/run\.sh" hook [a-z-]+ \|\| exit 0$')
+
+    def test_a_hook_whose_plugin_folder_is_gone_does_not_block(self):
+        # `sh` exits 2 for a missing script on Debian and Ubuntu, which Claude Code reads as "block".
+        with open(os.path.join(ROOT, "plugins", "talkback", "hooks", "hooks.json")) as f:
+            hooks = json.load(f)["hooks"]
+        env = dict(os.environ, CLAUDE_PLUGIN_ROOT="/nonexistent/talkback")
+        for groups in hooks.values():
+            r = subprocess.run(groups[0]["hooks"][0]["command"], shell=True, env=env, capture_output=True, text=True,
+                               timeout=20, stdin=subprocess.DEVNULL, check=False)
+            self.assertEqual(r.returncode, 0)
+
+    # A uv with no Python to run: `run` and `python find` exit 2 until `python install` has made one.
+    UV_WITHOUT_PYTHON = (
+        'echo "UV_PYTHON=${UV_PYTHON-unset} $*" >> "$HOME/uv.log"\n'
+        'case "$1 $2" in\n'
+        '  "python find") [ -f "$HOME/has-python" ] || exit 2;;\n'
+        '  "python install") [ -z "$INSTALL_FAILS" ] || exit 1; : > "$HOME/has-python";;\n'
+        '  run*) if [ ! -f "$HOME/has-python" ]; then\n'
+        '          case "$*" in *--no-python-downloads*) ;; *) echo foreground-download >> "$HOME/uv.log";; esac\n'
+        '          exit 2\n'
+        '        fi;;\n'
+        'esac\n')
+
+    def _uv_log(self, home, until="", timeout=10):
+        """The fake uv's calls, once `until` is among them (the setup runs in the background)."""
+        end = time.time() + timeout
+        while True:
+            with open(os.path.join(home, "uv.log"), encoding="utf-8") as f:
+                text = f.read()
+            if until in text or time.time() > end:
+                return text
+            time.sleep(0.02)
+
+    def test_hooks_without_a_python_never_block_and_fetch_one_in_the_background(self):
+        for event in ("prompt", "stop", "session-start"):
+            with self.subTest(event), tempfile.TemporaryDirectory() as home:
+                run_sh, env = self._fake_launcher(home, {"uv": self.UV_WITHOUT_PYTHON})
+                r = subprocess.run(["/bin/sh", run_sh, "hook", event], env=env, capture_output=True, text=True,
+                                   timeout=20, stdin=subprocess.DEVNULL, check=False)
+                self.assertEqual((r.returncode, r.stdout), (0, ""))
+                log = self._uv_log(home, until="_warm")
+                self.assertNotIn("foreground-download", log)
+                self.assertEqual(log.count("python install"), 1, log)
+                self.assertIn("talkback.py _warm", log)  # the first-run setup goes on by itself
+
+    def test_installing_uv_goes_on_to_python_and_the_voice(self):
+        # It used to stop once uv was there, so the voice waited for a later hook to notice.
+        with tempfile.TemporaryDirectory() as home:
+            curl = ("echo 'mkdir -p \"$UV_UNMANAGED_INSTALL\"; cp \"$HOME/fake-uv\" \"$UV_UNMANAGED_INSTALL/uv\"'\n")
+            run_sh, env = self._fake_launcher(home, {"curl": curl})
+            with open(os.path.join(home, "fake-uv"), "w", encoding="utf-8") as f:
+                f.write("#!/bin/sh\n" + self.UV_WITHOUT_PYTHON)
+            os.chmod(os.path.join(home, "fake-uv"), 0o755)
+            env["PATH"] += ":/usr/bin:/bin"
+            subprocess.run(["/bin/sh", run_sh, "_uv_install"], env=env, capture_output=True, timeout=20,
+                           stdin=subprocess.DEVNULL, check=False)
+            open(os.path.join(home, "uv.log"), "a").close()
+            log = self._uv_log(home)
+            self.assertIn("python install", log)
+            self.assertIn("talkback.py _warm", log)
+
+    def test_a_failed_python_download_is_not_retried_by_every_prompt(self):
+        with tempfile.TemporaryDirectory() as home:
+            run_sh, env = self._fake_launcher(home, {"uv": self.UV_WITHOUT_PYTHON})
+            env["INSTALL_FAILS"] = "1"
+            failed = os.path.join(home, "tb", "python-failed")
+            for _ in range(3):
+                r = subprocess.run(["/bin/sh", run_sh, "hook", "prompt"], env=env, capture_output=True, text=True,
+                                   timeout=20, stdin=subprocess.DEVNULL, check=False)
+                self.assertEqual(r.returncode, 0)
+                end = time.time() + 10
+                while not os.path.exists(failed) and time.time() < end:
+                    time.sleep(0.02)
+            self.assertEqual(self._uv_log(home).count("python install"), 1)
+
+    def test_a_hook_that_fails_in_python_does_not_block(self):
+        with tempfile.TemporaryDirectory() as home:
+            run_sh, env = self._fake_launcher(home, {"python3": 'case "$1" in -c) exit 0;; esac\nexit 2\n'})
+            r = subprocess.run(["/bin/sh", run_sh, "hook", "stop"], env=env, capture_output=True, text=True,
+                               timeout=20, stdin=subprocess.DEVNULL, check=False)
+            self.assertEqual(r.returncode, 0)
+
+    def test_the_users_uv_python_is_not_passed_on(self):
+        # UV_PYTHON=3.10 (say, for the user's project) made uv refuse the engine, which needs 3.11 to 3.13.
+        with tempfile.TemporaryDirectory() as home:
+            run_sh, env = self._fake_launcher(home, {"uv": self.UV_WITHOUT_PYTHON})
+            open(os.path.join(home, "has-python"), "w").close()
+            subprocess.run(["/bin/sh", run_sh, "status"], env=dict(env, UV_PYTHON="3.10"), capture_output=True,
+                           timeout=20, stdin=subprocess.DEVNULL, check=False)
+            self.assertTrue(self._uv_log(home).startswith("UV_PYTHON=unset run "))
 
     def test_hook_commands_run_from_a_plugin_path_with_a_space(self):
         with open(os.path.join(ROOT, "plugins", "talkback", "hooks", "hooks.json")) as f:
