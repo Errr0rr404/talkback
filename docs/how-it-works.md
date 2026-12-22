@@ -71,7 +71,7 @@ What the first run puts on disk:
 | Python libraries and the Kokoro voice | a few hundred MB | `~/.talkback/venv` and the model cache (`~/.talkback/models` or the Hugging Face cache) |
 | Hex (macOS only, optional, asked first) | about 15 MB | `/Applications` |
 
-Setup takes a minute or two, longer on a slow connection. While that runs, `/talkback status` shows `installing uv` or `installing Kokoro`, and a reply that finishes early shows a note that it will be spoken once ready.
+Setup takes a minute or two, longer on a slow connection. While that runs, `/talkback status` shows `installing uv` or `installing Kokoro`, and a reply that finishes early shows a note that it will be spoken once ready. A reply still waiting is dropped when you send another message, turn talkback off, or a newer reply arrives.
 
 **Hex** is never installed from a hook. On macOS the first-run message mentions `/talkback setup`; `setup yes` downloads the `.dmg` from the latest release of kitlangton/Hex (it has no Homebrew cask), copies `Hex.app` to `/Applications`, and opens the Microphone and Accessibility panes.
 

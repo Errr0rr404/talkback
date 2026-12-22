@@ -98,7 +98,7 @@ def session_file(session, suffix=""):
 
 def prune_sessions():
     cutoff = time.time() - SESSION_TTL
-    for path in glob.glob(os.path.join(SESSIONS, "*")):
+    for path in glob.glob(os.path.join(SESSIONS, "*")) + glob.glob(os.path.join(glob.escape(STATE), "say-*.txt")):
         try:
             if os.path.getmtime(path) < cutoff:
                 os.unlink(path)
@@ -442,13 +442,44 @@ def argv_from_args_file(path):
     return text.split()
 
 
+def cancel_waiting(session):
+    """Drop this session's reply if it hasn't reached the daemon yet (it can wait minutes for the first install)."""
+    if not valid_session(session):
+        return
+    marker = session_file(session, ".waiting")
+    try:
+        with open(marker, encoding="utf-8") as f:
+            name = os.path.basename(f.read().strip())
+    except OSError:
+        return
+    if name:
+        remove(os.path.join(STATE, name))
+    remove(marker)
+
+
+def claim_waiting(path):
+    """The text of a waiting reply, taken so nobody else speaks it; "" if it was dropped by cancel_waiting."""
+    try:
+        with open(path, encoding="utf-8") as f:
+            text = f.read()
+        os.unlink(path)
+        return text
+    except FileNotFoundError:
+        return ""
+
+
 def say_detached(text, session):
     """Hand off to a background child so a hook returns at once, even on a cold start."""
-    # Text goes through a file: Windows caps a command line at 32k characters.
+    cancel_waiting(session)  # only the newest reply is worth hearing
+    # Text goes through a file: Windows caps a command line at 32k characters. Deleting it cancels the reply.
     os.makedirs(STATE, exist_ok=True)
     fd, path = tempfile.mkstemp(prefix="say-", suffix=".txt", dir=STATE)
     with os.fdopen(fd, "w", encoding="utf-8") as f:
         f.write(text)
+    if valid_session(session):
+        os.makedirs(SESSIONS, exist_ok=True)
+        with open(session_file(session, ".waiting"), "w", encoding="utf-8") as f:
+            f.write(os.path.basename(path))
     spawn_detached([sys.executable, os.path.abspath(__file__), "_say", session or "", path])
 
 
@@ -779,7 +810,8 @@ def hook(event):
             if info and info.get("first"):
                 # Shown under the reply, so a silent first reply isn't a mystery.
                 notes.append("talkback is still installing Kokoro (first run). This reply "
-                             "will be spoken when it's ready; /talkback status shows progress.")
+                             "will be spoken when it's ready, unless you send another message first; "
+                             "/talkback status shows progress.")
             marker = session_file(session, ".cutnote")
             if cut and valid_session(session) and not os.path.exists(marker):
                 os.makedirs(SESSIONS, exist_ok=True)
@@ -793,6 +825,7 @@ def hook(event):
         # next reply. This hook runs before a slash command writes a fresh marker for this turn.
         if valid_session(session):
             remove(session_file(session, ".skipnext"))
+        cancel_waiting(session)  # a reply still waiting for the daemon would talk over the next turn
         try:
             send({"cmd": "stop", "session": session}, timeout=0.5)  # a new prompt always ends old speech
         except OSError:
@@ -880,6 +913,7 @@ def command(args):
                   "/talkback status shows progress.") if first else ""))
     elif cmd == "off":
         set_session(session, "off")
+        cancel_waiting(session)
         try:
             send({"cmd": "stop", "session": session})
         except OSError:
@@ -979,11 +1013,10 @@ def main():
         ensure_helper()
         ensure_daemon()
     elif argv[:1] == ["_say"]:
-        with open(argv[2], encoding="utf-8") as f:
-            text = f.read()
-        os.unlink(argv[2])
         ensure_uv()
-        if ensure_daemon():
+        ready = ensure_daemon()
+        text = claim_waiting(argv[2])  # only now: the reply may have been dropped while the daemon started
+        if ready and text:
             send({"cmd": "say", "session": argv[1] or None, "text": text}, timeout=30)
         ensure_helper()  # the mic helper isn't needed to speak: don't make the first reply wait for it
     elif argv[:1] == ["speak"]:
