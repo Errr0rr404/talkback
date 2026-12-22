@@ -11,9 +11,11 @@ import os
 import re
 import shutil
 import signal
+import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from contextlib import redirect_stdout
@@ -1905,6 +1907,45 @@ class SessionLifecycleTest(TalkbackTest):
             alive = self.tb.daemon_alive()
             self.assertFalse(alive)
             self.assertEqual(sent, [{"cmd": "quit"}])
+
+    def test_an_older_plugin_leaves_a_newer_daemon_running(self):
+        for running, ours, kept in (("0.4.10", "0.4.9", True), ("0.4.9", "0.4.10", False), ("dev", "0.4.9", False)):
+            with self.subTest(running=running, ours=ours), \
+                 mock.patch.object(self.tb, "ping", return_value=("onnx", running, "aplay")), \
+                 mock.patch.object(self.tb, "plugin_version", return_value=ours), \
+                 mock.patch.object(self.tb, "send") as send, \
+                 mock.patch.object(self.tb.time, "sleep", return_value=None):
+                self.assertEqual(self.tb.daemon_alive(), kept)
+                self.assertEqual([c.args[0] for c in send.call_args_list], [] if kept else [{"cmd": "quit"}])
+
+    def listen(self, reply, delay=0.0):
+        """Something on the port in voiced.json that answers one request with `reply` after `delay` seconds."""
+        srv = socket.socket()
+        self.addCleanup(srv.close)
+        srv.bind(("127.0.0.1", 0))
+        srv.listen(1)
+
+        def serve():
+            conn, _ = srv.accept()
+            with conn:
+                conn.recv(4096)
+                time.sleep(delay)
+                try:
+                    conn.sendall(reply)
+                except OSError:
+                    pass  # the client gave up
+
+        threading.Thread(target=serve, daemon=True).start()
+        with open(self.tb.ENDPOINT, "w") as f:
+            json.dump({"port": srv.getsockname()[1], "token": "t"}, f)
+
+    def test_a_slow_daemon_is_not_taken_for_a_stopped_one(self):
+        self.listen(f"pong onnx {self.tb.plugin_version()} aplay\n".encode(), delay=1.3)
+        self.assertTrue(self.tb.daemon_alive())
+
+    def test_another_program_on_the_old_port_is_not_the_daemon(self):
+        self.listen(b"\xff\xfe\x00garbage\n")
+        self.assertFalse(self.tb.daemon_alive())  # used to raise, so no reply was ever spoken again
 
     def test_daemon_alive_matching_version(self):
         with mock.patch.object(self.tb, "ping", return_value=("127.0.0.1:5000", "0.4.0")), \

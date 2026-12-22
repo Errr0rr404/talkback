@@ -142,12 +142,12 @@ def send(req, timeout=2.0):
         s.close()
 
 
-def ping():
+def ping(timeout=1):
     """(engine, version, player) of the running daemon, or None."""
     try:
-        parts = send({"cmd": "ping"}, timeout=1).split()
-    except OSError:
-        return None
+        parts = send({"cmd": "ping"}, timeout=timeout).split()
+    except (OSError, ValueError, LookupError, TypeError):
+        return None  # not running, or (after a reboot) another program has the port in a leftover voiced.json
     if not parts or parts[0] != "pong":
         return None
     remove(START_FAILED)  # it answered, so a start that timed out earlier is no longer the latest word
@@ -177,10 +177,24 @@ def engine_status():
     return "stopped"
 
 
+def is_newer(version, than):
+    """True if version is a later release; False when either isn't plain numbers like 0.4.10."""
+    try:
+        return [int(n) for n in version.split(".")] > [int(n) for n in than.split(".")]
+    except ValueError:
+        return False
+
+
 def daemon_alive():
-    """True if a daemon from this plugin version is running; one from another version is told to quit."""
-    p = ping()
-    if p and p[1] != plugin_version():
+    """True if a daemon from this plugin version or a newer one is running; an older one is told to quit.
+
+    A session opened before a plugin update keeps running the old plugin. If it replaced the newer daemon, the two
+    would take turns restarting it, cutting off each other's replies.
+    """
+    # On a busy machine the daemon can take seconds to answer. Taking that for "not running" would start a second
+    # one, and nothing could stop what the first is saying. When nothing listens, this fails at once.
+    p = ping(timeout=10)
+    if p and p[1] != plugin_version() and not is_newer(p[1], plugin_version()):
         try:
             send({"cmd": "quit"}, timeout=2)
         except OSError:
