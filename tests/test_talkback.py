@@ -63,6 +63,37 @@ class SpeakableTest(TalkbackTest):
         self.assertEqual(self.tb.speakable("Edit ~/.claude/voice/hook.py now"), "Edit hook.py now.")
         self.assertEqual(self.tb.speakable(r"Edit C:\Users\me\proj\main.py now"), "Edit main.py now.")
 
+    def test_words_joined_by_slashes_are_all_spoken(self):
+        self.assertEqual(self.tb.speakable("Works on Linux/macOS/Windows."), "Works on Linux, macOS, Windows.")
+        self.assertEqual(self.tb.speakable("See src/app/main.py and /usr/local/bin and ./a/b/c"),
+                         "See main.py and bin and c.")
+
+    def test_prose_after_long_inline_code_is_not_dropped(self):
+        # The end of the long span used to pair with the start of the next one, and all of it went.
+        md = "Run `" + "a" * 50 + "` and then `foo` now. Done."
+        self.assertEqual(self.tb.speakable(md), "Run and then foo now. Done. " + self.tb.SKIP_NOTE)
+
+    def test_a_stray_backtick_does_not_swallow_the_next_paragraph(self):
+        md = "Type a ` first, " + "word " * 10 + "\n\nThis matters.\n\nThen a ` again."
+        spoken = self.tb.speakable(md)
+        self.assertIn("This matters.", spoken)
+        self.assertNotIn(self.tb.SKIP_NOTE, spoken)
+
+    def test_a_link_leaves_what_follows_it_alone(self):
+        self.assertEqual(self.tb.speakable("Open `https://x.com/a` and run `ls` now."), "Open a link and run ls now.")
+        self.assertEqual(self.tb.speakable("See https://x.com/a. Then stop."), "See a link. Then stop.")
+
+    def test_nested_and_unclosed_code_blocks_are_not_read(self):
+        nested = "Before.\n\n````md\n```py\nsecret()\n```\n````\n\nAfter."
+        self.assertEqual(self.tb.speakable(nested), "Before. After. " + self.tb.SKIP_NOTE)
+        self.assertEqual(self.tb.speakable("Before.\n\n```py\nsecret()\n"), "Before. " + self.tb.SKIP_NOTE)
+        listed = "- ```sh\n  secret\n  ```\n\nAfter."
+        self.assertEqual(self.tb.speakable(listed), "After. " + self.tb.SKIP_NOTE)
+
+    def test_bold_names_with_underscores_lose_their_asterisks(self):
+        # The voice reads a leftover ** as "asterisk asterisk".
+        self.assertEqual(self.tb.speakable("The **foo_bar** flag; 2 * 3 * 4"), "The foo_bar flag; 2 * 3 * 4.")
+
     def test_keeps_snake_case(self):
         self.assertEqual(self.tb.speakable("Set max_chars_value here"), "Set max_chars_value here.")
         self.assertEqual(self.tb.speakable("This is _important_ stuff"), "This is important stuff.")

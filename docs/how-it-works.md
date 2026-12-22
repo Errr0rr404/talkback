@@ -33,7 +33,7 @@ The voice always runs on your machine. Claude Code's `/voice` sends your audio t
 | `/talkback say hello` | Speak any text |
 | `/talkback setup` | macOS: offer to install Hex and open its permission panes (`setup yes` to go ahead, `setup skip` to decline) |
 
-What gets read: code blocks, tables and long inline code are skipped, links become their label and long paths their file name. Replies past the length limit (700 characters by default) are cut at a sentence end and speech ends with "The rest was trimmed."; the first time in a session, Claude Code also shows a note on how to change it. If only code or a table was left out, speech ends with "Code skipped."
+What gets read: code blocks, tables and long inline code are skipped, links become their label and paths their file name (words joined by slashes, like `Linux/macOS/Windows`, are all read). Replies past the length limit (700 characters by default) are cut at a sentence end and speech ends with "The rest was trimmed."; the first time in a session, Claude Code also shows a note on how to change it. If only code or a table was left out, speech ends with "Code skipped."
 
 The words after `/talkback` are passed to talkback through a quoted heredoc, never through a shell parse, so quotes, `$HOME` or `$(...)` in `/talkback say` are spoken as written. The command's `allowed-tools` permits only `sh "${CLAUDE_PLUGIN_ROOT}/bin/run.sh" --from-stdin`.
 
