@@ -364,6 +364,9 @@ def stop(session=None):
             return
         current["gen"] += 1
         player = current["player"]
+        # Nothing plays from here on. The stopped reply no longer owns `current`, so it can't clear this itself, and
+        # with a player left here the service would never quit when idle and would check the microphone all the while.
+        current["session"] = current["player"] = None
     if player:
         player.kill()
 
