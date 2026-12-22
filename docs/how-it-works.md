@@ -61,7 +61,10 @@ On Linux and Windows there's no reliable way yet to tell which terminal tab has 
 
 The first `SessionStart` after the plugin install (or `/talkback on`) starts a background job, `talkback.py _warm`, that chains:
 1. **uv.** Hooks run through `bin/run.sh`, which uses uv if it finds one (PATH, `~/.talkback/uv`, `~/.local/bin`, Homebrew, `~/.cargo/bin`), otherwise any Python 3.8+, otherwise (a session-start hook only) starts Astral's installer itself, holding `uv.lock` and leaving the same `uv-starting.json` / `uv-failed` markers. `talkback.py` then runs Astral's standalone installer (`curl ... install.sh | sh`, or the PowerShell script on Windows) with `UV_UNMANAGED_INSTALL=~/.talkback/uv` and `UV_NO_MODIFY_PATH=1`, so there's no `sudo`, no PATH or profile edit, and uv is used by absolute path. A failure leaves `~/.talkback/uv-failed` (retried by hooks after an hour, or at once by `/talkback on`) and `/talkback status` says what's missing.
-2. **Kokoro.** uv installs the Python libraries into `~/.talkback/venv`, and the service downloads the voice model: from Hugging Face on Apple silicon, from the kokoro-onnx GitHub release elsewhere.
+2. **Python.** If the machine has none, `run.sh` lets uv download one (3.12, uv's own copy) in the background, holding `python.lock`. A hook never waits for it. A failure leaves `~/.talkback/python-failed` (retried after an hour) and `python-install.log`.
+3. **Kokoro.** uv installs the Python libraries into `~/.talkback/venv`, and the service downloads the voice model: from Hugging Face on Apple silicon, from the kokoro-onnx GitHub release elsewhere.
+
+The hooks always exit 0, whatever goes wrong: Claude Code treats exit code 2 from a hook as "block this prompt".
 
 What the first run puts on disk:
 
